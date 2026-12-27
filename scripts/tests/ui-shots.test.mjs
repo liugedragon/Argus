@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { aboutOf, expectedSeconds, parseShard, parseSteps, pickFrames, refusals, resizes, runOptions, runSeconds, settles, shard, stepAudits, summary, unlike, unmet, unwanted, verdict } from "../lib/ui-shots.mjs";
+import { aboutOf, expectedSeconds, parseShard, parseSteps, pickFrames, refusals, resizes, runOptions, runSeconds, settles, shard, stepAudits, stepFailures, summary, unlike, unmet, unwanted, verdict } from "../lib/ui-shots.mjs";
 import { outdatedSize, windowProbe } from "../lib/window-probe.mjs";
 
 test("results name each inspection and every image a run wrote", () => {
@@ -151,6 +152,31 @@ test("a steps file states what its run needs", () => {
   assert.throws(() => runOptions({ run: { release: true } }), /unknown "release"/);
   assert.throws(() => runOptions({ run: { live: "yes" } }), /true or false/);
   assert.throws(() => runOptions({ run: { audit: "no" } }), /true or false/);
+});
+
+test("a failed step run still has a diagnostic when ui-shots exits silently", async () => {
+  const run = (code, signal, stderr = "") => {
+    const child = new EventEmitter();
+    child.stderr = new EventEmitter();
+    const failures = stepFailures(child, 1000);
+    child.stderr.emit("data", stderr);
+    child.emit("exit", code, signal);
+    return failures;
+  };
+  assert.deepEqual(await run(0, null, "warning"), []);
+  assert.deepEqual(await run(1, null, "a\r\nb\nc\nd\ne\nf\ng\nh\ni\n"), ["b", "c", "d", "e", "f", "g", "h", "i"]);
+  assert.deepEqual(await run(7, null, " \r\n"), ["ui-shots exited with code 7"]);
+  assert.deepEqual(await run(null, "SIGTERM"), ["ui-shots terminated by SIGTERM"]);
+});
+
+test("a step run stopped by the watchdog reports its timeout", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const child = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.kill = () => child.emit("exit", null, "SIGTERM");
+  const failures = stepFailures(child, 3000);
+  context.mock.timers.tick(3000);
+  assert.deepEqual(await failures, ["ui-shots timed out after 3 s"]);
 });
 
 test("a listed failure is expected, and its passing is not", () => {

@@ -1,5 +1,6 @@
 // Steps for scripts/ui-shots.mjs, checked before anything starts.
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 
 /** Inspections: the test control that asks, and the event that answers. */
@@ -229,6 +230,22 @@ export function runOptions(plan) {
     return value;
   };
   return { live: run.live === true, audit: run.audit !== false, env: switches("env"), parity: switches("parity"), settings, files };
+}
+
+/** The lines of a step run's failure, none when it passed. */
+export async function stepFailures(child, limit) {
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = child.kill();
+  }, limit);
+  const [code, signal] = await once(child, "exit").finally(() => clearTimeout(timer));
+  if (!timedOut && code === 0) return [];
+  const lines = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-8);
+  if (timedOut) lines.unshift(`ui-shots timed out after ${limit / 1000} s`);
+  if (!lines.length) lines.push(signal ? `ui-shots terminated by ${signal}` : `ui-shots exited with code ${code}`);
+  return lines;
 }
 
 /**

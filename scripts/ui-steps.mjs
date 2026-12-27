@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { parityDifferences } from "./lib/capture-pixels.mjs";
 import { formatStaleAllowFailure, loadAllowlist, scanLogFile, staleGlobalAllowEntries } from "./lib/ui-audit.mjs";
-import { aboutOf, expectedSeconds, parseShard, parseSteps, runOptions, runSeconds, shard, verdict } from "./lib/ui-shots.mjs";
+import { aboutOf, expectedSeconds, parseShard, parseSteps, runOptions, runSeconds, shard, stepFailures, verdict } from "./lib/ui-shots.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 process.chdir(root);
@@ -75,13 +75,8 @@ async function run(label, file, limit, { executable, env = {}, audit = true } = 
   // Those compare pixels only: the first run audited the same screens.
   const args = ["scripts/ui-shots.mjs", label, file, ...(executable ? ["--executable", executable] : []), "--keep-executable", ...(audit ? [] : ["--no-audit"]), ...passed];
   const child = spawn(process.execPath, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
-  let stderr = "";
   child.stdout.resume();
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const timer = setTimeout(() => child.kill(), limit);
-  const code = await new Promise((done) => child.on("exit", (status) => done(status ?? -1)));
-  clearTimeout(timer);
-  return code === 0 ? [] : stderr.trim().split(/\r?\n/).filter(Boolean).slice(-8);
+  return stepFailures(child, limit);
 }
 
 /** The second run under the file's parity switches, and the comparison of the two; resolves to failure lines. */
