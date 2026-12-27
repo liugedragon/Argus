@@ -466,33 +466,50 @@ fn processes(
         let total = |members: &[&ProcessRow], f: &dyn Fn(&ProcessRow) -> Option<f64>| {
             members.iter().filter_map(|p| f(p)).reduce(|a, b| a + b)
         };
-        let neural = |members: &[&ProcessRow]| {
+        // Engines work in parallel. Add contributions to the same physical
+        // engine before picking the busiest one, both to rank and to report.
+        let busiest_engine = |members: &[&ProcessRow], resource| {
             let mut nodes = std::collections::HashMap::<&str, f64>::new();
             let mut peak: Option<f64> = None;
             for p in members.iter().filter(|p| !p.counters_pending) {
-                if let Some(n) = &p.npu {
-                    peak = Some(peak.unwrap_or_default().max(f64::from(n.util)));
-                    for e in &n.engines {
-                        *nodes.entry(&e.id).or_default() += f64::from(e.util);
-                    }
+                let (util, engines) = if resource == ProcessSort::Gpu {
+                    (p.gpu, &p.gpu_engines)
+                } else if let Some(n) = &p.npu {
+                    (n.util, &n.engines)
+                } else {
+                    continue;
+                };
+                peak = Some(peak.unwrap_or_default().max(f64::from(util)));
+                for e in engines {
+                    *nodes.entry(&e.id).or_default() += f64::from(e.util);
                 }
             }
             peak.map(|v| nodes.into_values().fold(v, f64::max).min(100.))
         };
-        groups.sort_by(|a, b| {
-            let key = |m: &[&ProcessRow]| {
-                if sort == ProcessSort::Npu {
-                    neural(m)
-                } else {
-                    total(m, &|p| sort_value(p, sort, network))
-                }
-            };
-            highest_first(key(&a.1), key(&b.1))
-        });
-        let programs: Vec<_> = groups
+        // Cache the sort key so comparisons never rebuild the engine totals.
+        let mut ranked: Vec<_> = groups
             .iter()
-            .take(limit)
             .map(|(name, members)| {
+                let rank = if matches!(sort, ProcessSort::Gpu | ProcessSort::Npu) {
+                    busiest_engine(members, sort)
+                } else {
+                    total(members, &|p| sort_value(p, sort, network))
+                };
+                (rank, name, members)
+            })
+            .collect();
+        ranked.sort_by(|a, b| highest_first(a.0, b.0));
+        let programs: Vec<_> = ranked
+            .into_iter()
+            .take(limit)
+            .map(|(rank, name, members)| {
+                let accelerator = |resource| {
+                    if resource == sort {
+                        rank
+                    } else {
+                        busiest_engine(members, resource)
+                    }
+                };
                 let sum_opt = |f: &dyn Fn(&ProcessRow) -> Option<u64>| {
                     let known: Vec<u64> = members.iter().filter_map(|p| f(p)).collect();
                     (!known.is_empty()).then(|| known.iter().sum::<u64>())
@@ -505,8 +522,8 @@ fn processes(
                     "diskReadKiBps": sum_opt(&|p| p.disk_read).map(|v| kibps(v as f64)),
                     "diskWriteKiBps": sum_opt(&|p| p.disk_write).map(|v| kibps(v as f64)),
                     "networkKiBps": total(members, &|p| sort_value(p, ProcessSort::Network, network)).map(kibps),
-                    "gpuPercent": total(members, &|p| sort_value(p, ProcessSort::Gpu, network)).map(round1),
-                    "npuPercent": neural(members).map(round1),
+                    "gpuPercent": accelerator(ProcessSort::Gpu).map(round1),
+                    "npuPercent": accelerator(ProcessSort::Npu).map(round1),
                     "gpuMemoryMiB": sum_opt(&|p| p.gpu_dedicated.filter(|_| !p.counters_pending)).map(mib),
                 })
             })

@@ -343,6 +343,43 @@ fn process_groups_and_child_names_use_the_same_case_mapping_as_search() {
 }
 
 #[test]
+fn program_gpu_usage_and_order_follow_the_busiest_physical_engine() {
+    let mut fake = machine();
+    let snapshot = Arc::get_mut(fake.snapshot.as_mut().unwrap()).unwrap();
+    // Two browser processes share one engine. The third uses another with the same name.
+    let readings = [(0, 48.), (0, 24.), (1, 55.), (2, 81.)];
+    for (p, (node, load)) in snapshot.processes[1..].iter_mut().zip(readings) {
+        p.gpu = load;
+        p.gpu_engines.push(argus_core::gpu_process::GpuEngineUsage {
+            id: format!("91:0:{node}").into(),
+            name: "3D".into(),
+            util: load,
+        });
+    }
+    let browser = processes(&fake, ProcessSort::Cpu, 1, Some("browser"), true).unwrap();
+    assert_eq!(browser["programs"][0]["gpuPercent"], 72.);
+    let top = processes(&fake, ProcessSort::Gpu, 1, None, true).unwrap();
+    assert_eq!(top["programs"][0]["name"], "editor.exe");
+    let individual = processes(&fake, ProcessSort::Gpu, 1, Some("browser"), false).unwrap();
+    assert_eq!(individual["processes"][0]["gpuPercent"], 55.);
+}
+
+#[test]
+fn program_gpu_without_engine_details_keeps_the_largest_measured_value() {
+    let mut fake = machine();
+    let snapshot = Arc::get_mut(fake.snapshot.as_mut().unwrap()).unwrap();
+    for (p, load) in snapshot.processes[1..].iter_mut().zip([40., 35., 85., 40.]) {
+        p.gpu = load;
+    }
+    snapshot.processes[3].counters_pending = true;
+    let list = processes(&fake, ProcessSort::Gpu, 2, None, true).unwrap();
+    let groups = &list["programs"];
+    assert_eq!(groups[0]["gpuPercent"], 40.);
+    assert_eq!(groups[0]["name"], "browser.exe");
+    assert_eq!(groups[1]["name"], "editor.exe");
+}
+
+#[test]
 fn npu_is_independent_from_gpu_and_groups_by_physical_engine() {
     let mut fake = machine();
     let snapshot = Arc::get_mut(fake.snapshot.as_mut().unwrap()).unwrap();
